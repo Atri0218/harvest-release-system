@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: harvest_release
+          MYSQL_USER: harvest
+          MYSQL_PASSWORD: harvest_ci_password
+          MYSQL_ROOT_PASSWORD: root_ci_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -u root -proot_ci_password"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --frozen --dev
+      - name: Apply migrations
+        working-directory: backend
+        env:
+          DATABASE_URL: mysql+pymysql://harvest:harvest_ci_password@127.0.0.1:3306/harvest_release?charset=utf8mb4
+          JWT_SECRET: ci-only-secret-not-for-production
+        run: uv run alembic upgrade head
+      - name: Check migration drift
+        working-directory: backend
+        env:
+          DATABASE_URL: mysql+pymysql://harvest:harvest_ci_password@127.0.0.1:3306/harvest_release?charset=utf8mb4
+          JWT_SECRET: ci-only-secret-not-for-production
+        run: uv run alembic check
+      - name: Agent guardrails
+        working-directory: backend
+        env:
+          DATABASE_URL: mysql+pymysql://harvest:harvest_ci_password@127.0.0.1:3306/harvest_release?charset=utf8mb4
+          JWT_SECRET: ci-only-secret-not-for-production
+        # 不需要模型/网络：核查撤销、确认抢占、超时隔离、熔断、意图兜底
+        run: uv run pytest tests/test_agent_guardrails.py -q
+      - name: Run tests
+        working-directory: backend
+        env:
+          DATABASE_URL: mysql+pymysql://harvest:harvest_ci_password@127.0.0.1:3306/harvest_release?charset=utf8mb4
+          JWT_SECRET: ci-only-secret-not-for-production
+        # scripts/smoke_agents.py 需要真实 MCP/Dify/模型，只在本地联调时手动跑
+        run: uv run pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
